@@ -1,0 +1,265 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bytes
+pub mod Examples
+pub mod Jumps
+pub mod Lists
+pub mod Streams
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.rand_pcg.crate.needs use
+    jump-jump128-bits-init-goal, jump-jump128-bits-preserved-goal, jump-jump128-bits-smaller-goal,
+    jump-jump128-returns-goal, jump-jump64-bits-init-goal, jump-jump64-bits-preserved-goal,
+    jump-jump64-bits-smaller-goal, jump-jump64-returns-goal, words-fill-returns-goal,
+    words-fill-words-preserved-goal, words-put-returns-goal, words-join-returns-goal,
+    pcg64-impl-Lcg64Xsh32-next_pair-returns-goal, pcg64-impl-Lcg64Xsh32-fill_from-returns-goal,
+    pcg128-impl-Lcg128Xsl64-fill_from-returns-goal, pcg128-impl-Mcg128Xsl64-fill_from-returns-goal,
+    pcg128cm-impl-Lcg128CmDxsm64-fill_from-returns-goal
+from Rattle.rand_pcg.crate.proofs.Streams use drawn-outputs, iterate-keeps, iterate-run, joined, joined'
+from Rattle.rand_pcg.specs use dxsm, mul128, mul64, mul_cm, size128, size64, xsh_rr, xsl_rr_after
+from Rattle.rand_pcg.crate.proofs.Bytes use bytes-step, bytes-tail, bytes-whole, tail-part
+from Rattle.rand_pcg.crate.proofs.Lists use put-at
+from Rattle.rand_core.specs use bytes, le, words_for
+from Rattle.rand_pcg.specs use lcg
+from Rattle.rand_pcg.specs use drawn, iterate
+from native.List use length-append, replicate
+from Rattle.rand_pcg.crate.proofs.Jumps use jump-done, jump-init, jump-step
+from native.Bits use two-pow-pos
+from std.Path use ap, ap₂, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+-- ---- Bytes from words
+
+pub words-put-returns {𝓁} : words-put-returns-goal {𝓁}
+words-put-returns known =
+    put-at known.args.dst.old known.index.result.new known.args.src.now known.args.dst.new known.args.at
+      known.len.result (known.end-dst ∙ known.index.ensures.value.1) known.copy_from_slice.ensures.value
+      known.len.ensures.value
+
+pub words-fill-words-preserved {𝓁} : words-fill-words-preserved-goal {𝓁}
+words-fill-words-preserved generics known =
+    let out = generics.G-Words.out in
+    let next = generics.G-Words.next in
+    let of = generics.W-Word.le in
+    let size = generics.W-Word.BYTES in
+    let sized : known.bytes-size.result ≡ size = known.bytes-size.ensures.value in
+    let kept = known.words.invariant in
+    let k = kept.0 in
+    let before = known.words in
+    let at = before.at in
+    let start = known.args.rng.old in
+    let word = known.word-word.result in
+    let gave = known.word-word.ensures.value in
+    let is_word : word ≡ out (iterate next k start) = gave.0 ∙ ap out kept.3 in
+    let long : length (of word) ≡ size = generics.W-Word.sized.2 word in
+    let step =
+      bytes-step of size k at known.at.result (drawn out next k start) word before.dst known.borrow-index.new kept.1
+        kept.4 long (omega (known.words-test.is, known.len.ensures.value, sized))
+        (put-at before.dst known.index.result.new (of word) known.borrow-index.new at known.bytes-size.result
+          known.index.ensures.value.1 (known.end-value ∙ known.write_le.ensures.value) (sized ∙ sym long))
+        (known.at.is ∙ ap (λ j. at + j) sized) in
+    (suc k, step.0,
+      omega (known.at.is, known.words-test.is, known.len.ensures.value, known.words.dst-keeps_length),
+      gave.1 ∙ ap next kept.3,
+      step.1 ∙ ap (λ w. bytes of (drawn out next k start ++ [ w ])) is_word)
+
+pub words-fill-returns {𝓁} : words-fill-returns-goal {𝓁}
+words-fill-returns generics known =
+    let out = generics.G-Words.out in
+    let next = generics.G-Words.next in
+    let of = generics.W-Word.le in
+    let size = generics.W-Word.BYTES in
+    let sized : known.bytes-size.result ≡ size = known.bytes-size.ensures.value in
+    let kept = known.words.invariant in
+    let k = kept.0 in
+    let before = known.words in
+    let at = before.at in
+    let start = known.args.rng.old in
+    let len = length known.args.dst.old in
+    let full : length before.dst ≡ len = known.words.dst-keeps_length in
+    elim known.if-at-len.branch [
+      | inl way ↦
+          let word = way.word-word-then-at-len.result in
+          let gave = way.word-word-then-at-len.ensures.value in
+          let is_word : word ≡ out (iterate next k start) = gave.0 ∙ ap out kept.3 in
+          let long : length (of word) ≡ size = generics.W-Word.sized.2 word in
+          let blank : List ℕ = replicate 8 0 in
+          let short : len - at < size = omega (known.words-test.is, known.len.ensures.value, sized, full) in
+          let cut : way.len-then-at-len.result - at ≡ len - at = omega (way.len-then-at-len.ensures.value, full) in
+          let part =
+            tail-part known.bytes-size.result (way.len-then-at-len.result - at) blank
+              way.index-then-at-len.result.new way.borrow-index-then-at-len.new way.index-then-at-len-2.result.now
+              (of word) way.index-then-at-len.ensures.value.1 (way.end-value ∙ way.write_le-then-at-len.ensures.value)
+              (long ∙ sym sized) (omega (cut, short, sized)) way.index-then-at-len-2.ensures.value
+            ∙ ap (λ j. take j (of word)) cut in
+          let tail =
+            bytes-tail of size k len at (drawn out next k start) word before.dst way.index-then-at-len-2.result.now
+              way.borrow-put.new kept.1 (omega (way.if-at-len.is, known.len-2.ensures.value, full)) short full kept.4
+              long part way.put.ensures.value in
+          (gave.1 ∙ ap next kept.3 ∙ ap (λ n. iterate next n start) (sym tail.0),
+            known.end-dst ∙ way.dst-is ∙ tail.1
+            ∙ ap (λ w. take len (bytes of (drawn out next k start ++ [ w ]))) is_word
+            ∙ ap (λ n. take len (bytes of (drawn out next n start))) (sym tail.0))
+      | inr way ↦
+          let whole =
+            bytes-whole of size k len at (drawn out next k start) before.dst kept.1 generics.W-Word.sized.0 full
+              (omega (way.if-at-len.is, known.len-2.ensures.value, full)) kept.2 kept.4 in
+          (way.end-rng ∙ kept.3 ∙ ap (λ n. iterate next n start) (sym whole.0),
+            known.end-dst ∙ way.dst-is ∙ whole.1 ∙ ap (λ n. take len (bytes of (drawn out next n start))) (sym whole.0))
+    ]
+
+pub words-join-returns {𝓁} : words-join-returns-goal {𝓁}
+words-join-returns known =
+    ap₂ (λ a b. bit_or a (b * 2 ^ 64 % 2 ^ 128)) known.from.ensures.value known.from-2.ensures.value
+    ∙ joined' 64 known.args.lo known.args.hi known.ranges.lo known.ranges.hi
+
+-- ---- Words of each generator
+
+pub pcg64-impl-Lcg64Xsh32-next_pair-returns {𝓁} : pcg64-impl-Lcg64Xsh32-next_pair-returns-goal {𝓁}
+pcg64-impl-Lcg64Xsh32-next_pair-returns known =
+    let first = known.next_word.ensures.value in
+    let second = known.next_word-2.ensures.value in
+    let low : known.x.result ≡ xsh_rr known.args.self.old.state = known.x.is ∙ first.0 in
+    let high : known.y.result ≡ xsh_rr (lcg size64 mul64 known.args.self.old.increment known.args.self.old.state) =
+      known.y.is ∙ second.0 ∙ ap xsh_rr first.1 in
+    (joined 32 known.x.result known.y.result (omega (known.x.is, known.next_word.range))
+       (omega (known.y.is, known.next_word-2.range))
+     ∙ ap₂ (λ a b. a + 2 ^ 32 * b) low high,
+     second.1 ∙ ap₂ (λ c st. lcg size64 mul64 c st) first.2 first.1,
+     second.2 ∙ first.2)
+
+pub pcg64-impl-Lcg64Xsh32-fill_from-returns {𝓁} : pcg64-impl-Lcg64Xsh32-fill_from-returns-goal {𝓁}
+pcg64-impl-Lcg64Xsh32-fill_from-returns known =
+    let made = known.fill.ensures.value in
+    let start = known.args.self.old in
+    let n = words_for 4 (length known.args.dest.old) in
+    (known.end-dest ∙ made.1
+       ∙ ap (λ xs. take (length known.args.dest.old) (bytes (le 4) xs))
+           (drawn-outputs _ (λ a. a.state) (λ a. a.increment) size64 mul64 (λ _. refl) (λ _. refl) _ xsh_rr start
+             (λ _ _. refl) n),
+     ap (λ a. a.state) made.0 ∙ iterate-run _ (λ a. a.state) (λ a. a.increment) size64 mul64 (λ _. refl) (λ _. refl) n start,
+     ap (λ a. a.increment) made.0 ∙ iterate-keeps
+       (λ it. record it { state = lcg size64 mul64 it.increment it.state }) (λ a. a.increment) (λ _. refl) n start)
+
+pub pcg128-impl-Lcg128Xsl64-fill_from-returns {𝓁} : pcg128-impl-Lcg128Xsl64-fill_from-returns-goal {𝓁}
+pcg128-impl-Lcg128Xsl64-fill_from-returns known =
+    let made = known.fill.ensures.value in
+    let start = known.args.self.old in
+    let n = words_for 8 (length known.args.dest.old) in
+    (known.end-dest ∙ made.1
+       ∙ ap (λ xs. take (length known.args.dest.old) (bytes (le 8) xs))
+           (drawn-outputs _ (λ a. a.state) (λ a. a.increment) size128 mul128 (λ _. refl) (λ _. refl) _
+             (xsl_rr_after mul128 start.increment) start (λ b same. ap (λ c. xsl_rr_after mul128 c b.state) same) n),
+     ap (λ a. a.state) made.0
+     ∙ iterate-run _ (λ a. a.state) (λ a. a.increment) size128 mul128 (λ _. refl) (λ _. refl) n start,
+     ap (λ a. a.increment) made.0 ∙ iterate-keeps
+       (λ it. record it { state = lcg size128 mul128 it.increment it.state }) (λ a. a.increment) (λ _. refl) n start)
+
+pub pcg128-impl-Mcg128Xsl64-fill_from-returns {𝓁} : pcg128-impl-Mcg128Xsl64-fill_from-returns-goal {𝓁}
+pcg128-impl-Mcg128Xsl64-fill_from-returns known =
+    let made = known.fill.ensures.value in
+    let start = known.args.self.old in
+    let n = words_for 8 (length known.args.dest.old) in
+    (known.end-dest ∙ made.1
+       ∙ ap (λ xs. take (length known.args.dest.old) (bytes (le 8) xs))
+           (drawn-outputs _ (λ a. a.state) (λ _. 0) size128 mul128 (λ _. refl) (λ _. refl) _
+             (xsl_rr_after mul128 0) start (λ _ _. refl) n),
+     ap (λ a. a.state) made.0 ∙ iterate-run _ (λ a. a.state) (λ _. 0) size128 mul128 (λ _. refl) (λ _. refl) n start)
+
+pub pcg128cm-impl-Lcg128CmDxsm64-fill_from-returns {𝓁} : pcg128cm-impl-Lcg128CmDxsm64-fill_from-returns-goal {𝓁}
+pcg128cm-impl-Lcg128CmDxsm64-fill_from-returns known =
+    let made = known.fill.ensures.value in
+    let start = known.args.self.old in
+    let n = words_for 8 (length known.args.dest.old) in
+    (known.end-dest ∙ made.1
+       ∙ ap (λ xs. take (length known.args.dest.old) (bytes (le 8) xs))
+           (drawn-outputs _ (λ a. a.state) (λ a. a.increment) size128 mul_cm (λ _. refl) (λ _. refl) _ dxsm start
+             (λ _ _. refl) n),
+     ap (λ a. a.state) made.0
+     ∙ iterate-run _ (λ a. a.state) (λ a. a.increment) size128 mul_cm (λ _. refl) (λ _. refl) n start,
+     ap (λ a. a.increment) made.0 ∙ iterate-keeps
+       (λ it. record it { state = lcg size128 mul_cm it.increment it.state }) (λ a. a.increment) (λ _. refl) n start)
+
+-- ---- Many steps at once
+
+pub jump-jump64-bits-init {𝓁} : jump-jump64-bits-init-goal {𝓁}
+jump-jump64-bits-init known = jump-init (2 ^ 64) known.args.mul known.args.inc known.args.delta
+
+pub jump-jump64-bits-preserved {𝓁} : jump-jump64-bits-preserved-goal {𝓁}
+jump-jump64-bits-preserved known =
+    let b = known.bits in
+    let cm' : known.wrapping_mul-cur_mult.result ≡ b.cur_mult * b.cur_mult % 2 ^ 64 =
+      known.wrapping_mul-cur_mult.ensures.value in
+    let plus1 : known.wrapping_add.result ≡ (b.cur_mult + 1) % 2 ^ 64 = known.wrapping_add.ensures.value in
+    let cp' : known.wrapping_mul-cur_plus.result ≡ ((b.cur_mult + 1) % 2 ^ 64 * b.cur_plus) % 2 ^ 64 =
+      known.wrapping_mul-cur_plus.ensures.value ∙ ap (λ x. x * b.cur_plus % 2 ^ 64) plus1 in
+    jump-step (2 ^ 64) known.args.mul known.args.inc known.args.delta b.acc_mult b.acc_plus b.cur_mult b.cur_plus
+      b.mdelta known.if-mdelta-ne0.acc_mult known.if-mdelta-ne0.acc_plus known.wrapping_mul-cur_mult.result
+      known.wrapping_mul-cur_plus.result known.mdelta.result (two-pow-pos 64) b.invariant
+      (elim known.if-mdelta-ne0.branch [
+        | inl way ↦
+            let am : way.wrapping_mul-acc_mult.result ≡ b.acc_mult * b.cur_mult % 2 ^ 64 =
+              way.wrapping_mul-acc_mult.ensures.value in
+            let pm : way.wrapping_mul.result ≡ b.acc_plus * b.cur_mult % 2 ^ 64 = way.wrapping_mul.ensures.value in
+            let ap' : way.wrapping_add-acc_plus.result ≡ (way.wrapping_mul.result + b.cur_plus) % 2 ^ 64 =
+              way.wrapping_add-acc_plus.ensures.value in
+            inl (way.if-mdelta-ne0.is, way.acc_mult-is ∙ am,
+              way.acc_plus-is ∙ ap' ∙ ap (λ x. (x + b.cur_plus) % 2 ^ 64) pm)
+        | inr way ↦ inr (way.if-mdelta-ne0.is, way.acc_mult-is, way.acc_plus-is)
+      ])
+      cm' cp' known.mdelta.is
+
+pub jump-jump64-bits-smaller {𝓁} : jump-jump64-bits-smaller-goal {𝓁}
+jump-jump64-bits-smaller known = omega (known.mdelta.is, known.bits-test.is)
+
+pub jump-jump64-returns {𝓁} : jump-jump64-returns-goal {𝓁}
+jump-jump64-returns known =
+    let b = known.bits in
+    jump-done (2 ^ 64) known.args.mul known.args.inc known.args.delta b.acc_mult b.acc_plus b.cur_mult b.cur_plus
+      b.mdelta b.invariant known.bits-test.is
+
+pub jump-jump128-bits-init {𝓁} : jump-jump128-bits-init-goal {𝓁}
+jump-jump128-bits-init known = jump-init (2 ^ 128) known.args.mul known.args.inc known.args.delta
+
+pub jump-jump128-bits-preserved {𝓁} : jump-jump128-bits-preserved-goal {𝓁}
+jump-jump128-bits-preserved known =
+    let b = known.bits in
+    let cm' : known.wrapping_mul-cur_mult.result ≡ b.cur_mult * b.cur_mult % 2 ^ 128 =
+      known.wrapping_mul-cur_mult.ensures.value in
+    let plus1 : known.wrapping_add.result ≡ (b.cur_mult + 1) % 2 ^ 128 = known.wrapping_add.ensures.value in
+    let cp' : known.wrapping_mul-cur_plus.result ≡ ((b.cur_mult + 1) % 2 ^ 128 * b.cur_plus) % 2 ^ 128 =
+      known.wrapping_mul-cur_plus.ensures.value ∙ ap (λ x. x * b.cur_plus % 2 ^ 128) plus1 in
+    jump-step (2 ^ 128) known.args.mul known.args.inc known.args.delta b.acc_mult b.acc_plus b.cur_mult b.cur_plus
+      b.mdelta known.if-mdelta-ne0.acc_mult known.if-mdelta-ne0.acc_plus known.wrapping_mul-cur_mult.result
+      known.wrapping_mul-cur_plus.result known.mdelta.result (two-pow-pos 128) b.invariant
+      (elim known.if-mdelta-ne0.branch [
+        | inl way ↦
+            let am : way.wrapping_mul-acc_mult.result ≡ b.acc_mult * b.cur_mult % 2 ^ 128 =
+              way.wrapping_mul-acc_mult.ensures.value in
+            let pm : way.wrapping_mul.result ≡ b.acc_plus * b.cur_mult % 2 ^ 128 = way.wrapping_mul.ensures.value in
+            let ap' : way.wrapping_add-acc_plus.result ≡ (way.wrapping_mul.result + b.cur_plus) % 2 ^ 128 =
+              way.wrapping_add-acc_plus.ensures.value in
+            inl (way.if-mdelta-ne0.is, way.acc_mult-is ∙ am,
+              way.acc_plus-is ∙ ap' ∙ ap (λ x. (x + b.cur_plus) % 2 ^ 128) pm)
+        | inr way ↦ inr (way.if-mdelta-ne0.is, way.acc_mult-is, way.acc_plus-is)
+      ])
+      cm' cp' known.mdelta.is
+
+pub jump-jump128-bits-smaller {𝓁} : jump-jump128-bits-smaller-goal {𝓁}
+jump-jump128-bits-smaller known = omega (known.mdelta.is, known.bits-test.is)
+
+pub jump-jump128-returns {𝓁} : jump-jump128-returns-goal {𝓁}
+jump-jump128-returns known =
+    let b = known.bits in
+    jump-done (2 ^ 128) known.args.mul known.args.inc known.args.delta b.acc_mult b.acc_plus b.cur_mult b.cur_plus
+      b.mdelta b.invariant known.bits-test.is

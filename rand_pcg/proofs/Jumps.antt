@@ -1,0 +1,189 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Many steps at once: the map `s ↦ (m * s + p) % size` of `k` steps, and how two of them compose.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.rand_pcg.specs use lcg, run
+from native.Nat use
+    add-mod-mod, div-add-mod, div-div-eq-div-mul, mod-add-mod, mod-eq_of_lt, mod-lt, mod-mul-mod, mul-add,
+    mul-mod-mod, mul_assoc, mul_comm, pow-suc, two-pow-succ, add-mul-mod_self_left, mul-le-mul_left
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from RattleGenerated.Prelude use bit_and, inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A term with its type written.
+the : (A : Type 0) → A → A
+the _ x = x
+
+-- `a + b` steps are `b` steps and then `a`.
+pub run-add : (size mul inc a b s : ℕ) → run size mul inc (a + b) s ≡ run size mul inc a (run size mul inc b s)
+run-add size mul inc zero b s =
+    let same : zero + b ≡ b = omega in
+    ap (λ k. run size mul inc k s) same
+run-add size mul inc (suc a) b s =
+    let same : suc a + b ≡ suc (a + b) = omega in
+    ap (λ k. run size mul inc k s) same ∙ ap (lcg size mul inc) (run-add size mul inc a b s)
+
+-- One step is the map of `(mul, inc)`.
+pub run-one : (size mul inc s : ℕ) → (mul * s + inc) % size ≡ run size mul inc 1 s
+run-one size mul inc s = ap (λ x. (x + inc) % size) (mul_comm mul s)
+
+-- No steps: the map `(1, 0)`, on a state below `size`.
+pub run-zero : (size s : ℕ) (mul inc : ℕ) → s < size → (1 * s + 0) % size ≡ run size mul inc 0 s
+run-zero size s mul inc small =
+    let same : 1 * s + 0 ≡ s = omega in
+    ap (λ x. x % size) same ∙ mod-eq_of_lt small
+
+-- `(a % size) * b + c` and `a * b + c` are the same modulo `size`.
+pub scaled : (size a b c : ℕ) → ((a % size) * b + c) % size ≡ (a * b + c) % size
+scaled size a b c =
+    sym (mod-add-mod (a % size * b) size c)
+    ∙ ap (λ x. (x + c) % size) (mod-mul-mod a b size)
+    ∙ mod-add-mod (a * b) size c
+
+-- The map of `(m1, p1)` and then that of `(m2, p2)` is the map that the loop builds from them.
+pub compose : (size m1 p1 m2 p2 s : ℕ)
+    → (m2 * ((m1 * s + p1) % size) + p2) % size ≡ ((m1 * m2 % size) * s + (p1 * m2 % size + p2) % size) % size
+compose size m1 p1 m2 p2 s =
+    let ring : m2 * (m1 * s + p1) ≡ m1 * m2 * s + p1 * m2 =
+      mul-add m2 (m1 * s) p1
+      ∙ ap (λ x. x + m2 * p1) (sym (mul_assoc m2 m1 s) ∙ ap (λ x. x * s) (mul_comm m2 m1))
+      ∙ ap (λ x. m1 * m2 * s + x) (mul_comm m2 p1) in
+    let left : (m2 * ((m1 * s + p1) % size) + p2) % size ≡ (m1 * m2 * s + (p1 * m2 + p2)) % size =
+      sym (mod-add-mod (m2 * ((m1 * s + p1) % size)) size p2)
+      ∙ ap (λ x. (x + p2) % size) (mul-mod-mod m2 (m1 * s + p1) size)
+      ∙ mod-add-mod (m2 * (m1 * s + p1)) size p2
+      ∙ ap (λ x. (x + p2) % size) ring
+      ∙ ap (λ x. x % size) (the (m1 * m2 * s + p1 * m2 + p2 ≡ m1 * m2 * s + (p1 * m2 + p2)) omega) in
+    let right : ((m1 * m2 % size) * s + (p1 * m2 % size + p2) % size) % size
+        ≡ (m1 * m2 * s + (p1 * m2 + p2)) % size =
+      add-mod-mod ((m1 * m2 % size) * s) (p1 * m2 % size + p2) size
+      ∙ ap (λ x. x % size) (the (m1 * m2 % size * s + (p1 * m2 % size + p2) ≡ p1 * m2 % size + (m1 * m2 % size * s + p2)) omega)
+      ∙ mod-add-mod (p1 * m2) size (m1 * m2 % size * s + p2)
+      ∙ ap (λ x. x % size) (the (p1 * m2 + (m1 * m2 % size * s + p2) ≡ m1 * m2 % size * s + (p1 * m2 + p2)) omega)
+      ∙ scaled size (m1 * m2) s (p1 * m2 + p2) in
+    left ∙ sym right
+
+-- The increment of the doubled map, as the loop computes it.
+pub doubled : (size m p : ℕ) → (p * m % size + p) % size ≡ ((m + 1) % size * p) % size
+doubled size m p =
+    let ring : (m + 1) * p ≡ p * m + p = omega (mul_comm (m + 1) p, mul-add p m 1) in
+    mod-add-mod (p * m) size p ∙ ap (λ x. x % size) (sym ring) ∙ sym (mod-mul-mod (m + 1) p size)
+
+-- The bits of `d` below `j + 1`: those below `j`, and bit `j`.
+pub bit-split : (d j : ℕ) → d % 2 ^ suc j ≡ d % 2 ^ j + 2 ^ j * (d / 2 ^ j % 2)
+bit-split d j =
+    let p = 2 ^ j in
+    let q = d / p in
+    let pos : 0 < p = two-pow-pos j in
+    let whole : d ≡ p * q + d % p = sym (div-add-mod d p) in
+    let halves : q ≡ 2 * (q / 2) + q % 2 = sym (div-add-mod q 2) in
+    let parts : p * q ≡ p * 2 * (q / 2) + p * (q % 2) =
+      ap (λ x. p * x) halves ∙ mul-add p (2 * (q / 2)) (q % 2)
+      ∙ ap (λ x. x + p * (q % 2)) (sym (mul_assoc p 2 (q / 2))) in
+    let big : 2 ^ suc j ≡ p * 2 = pow-suc 2 j in
+    let bit : p * (q % 2) ≤ p * 1 = mul-le-mul_left p (the (q % 2 ≤ 1) omega) in
+    let low : d % p < p = mod-lt d pos in
+    let small : d % p + p * (q % 2) < p * 2 = omega (bit, low) in
+    let shape : d ≡ (d % p + p * (q % 2)) + p * 2 * (q / 2) = omega (whole, parts) in
+    ap (λ m. d % m) big
+    ∙ ap (λ x. x % (p * 2)) shape
+    ∙ add-mul-mod_self_left (d % p + p * (q % 2)) (p * 2) (q / 2)
+    ∙ mod-eq_of_lt small
+
+-- What is left of `d` after `j` halvings, halved once more.
+pub halved : (d j : ℕ) → d / 2 ^ j / 2 ≡ d / 2 ^ suc j
+halved d j = div-div-eq-div-mul d (2 ^ j) 2 ∙ ap (λ m. d / m) (sym (pow-suc 2 j))
+
+-- When nothing is left, all of `d` is below `2 ^ j`.
+pub all-bits : (d j : ℕ) → d / 2 ^ j ≡ 0 → d % 2 ^ j ≡ d
+all-bits d j none =
+    let whole : 2 ^ j * (d / 2 ^ j) + d % 2 ^ j ≡ d = div-add-mod d (2 ^ j) in
+    let zero_part : 2 ^ j * (d / 2 ^ j) ≡ 0 = ap (λ x. 2 ^ j * x) none ∙ (the (2 ^ j * 0 ≡ 0) omega) in
+    omega (whole, zero_part)
+
+-- ---- The loop, for any size
+
+-- A map that stands for `k` steps on every state below `size`.
+abbrev pub Steps : (size mul inc m p k : ℕ) → Type 0
+Steps size mul inc m p k = (s : ℕ) → s < size → (m * s + p) % size ≡ run size mul inc k s
+
+-- Doubling a map doubles its steps.
+pub steps-double : (size mul inc m p k m' p' : ℕ) → 0 < size → Steps size mul inc m p k
+    → m' ≡ m * m % size → p' ≡ ((m + 1) % size * p) % size
+    → Steps size mul inc m' p' (k + k)
+steps-double size mul inc m p k m' p' pos it is_m is_p s small =
+    let inner = (m * s + p) % size in
+    let inner_small : inner < size = mod-lt (m * s + p) pos in
+    ap (λ x. (x * s + p') % size) is_m
+    ∙ ap (λ x. (m * m % size * s + x) % size) (is_p ∙ sym (doubled size m p))
+    ∙ sym (compose size m p m p s)
+    ∙ it inner inner_small
+    ∙ ap (run size mul inc k) (it s small)
+    ∙ sym (run-add size mul inc k k s)
+
+-- A map and then another: the steps add up.
+pub steps-then : (size mul inc m1 p1 k1 m2 p2 k2 m p : ℕ) → 0 < size
+    → Steps size mul inc m1 p1 k1 → Steps size mul inc m2 p2 k2
+    → m ≡ m1 * m2 % size → p ≡ (p1 * m2 % size + p2) % size
+    → Steps size mul inc m p (k2 + k1)
+steps-then size mul inc m1 p1 k1 m2 p2 k2 m p pos first second is_m is_p s small =
+    let inner = (m1 * s + p1) % size in
+    let inner_small : inner < size = mod-lt (m1 * s + p1) pos in
+    ap (λ x. (x * s + p) % size) is_m
+    ∙ ap (λ x. (m1 * m2 % size * s + x) % size) is_p
+    ∙ sym (compose size m1 p1 m2 p2 s)
+    ∙ second inner inner_small
+    ∙ ap (run size mul inc k2) (first s small)
+    ∙ sym (run-add size mul inc k2 k1 s)
+
+-- What the loop keeps: after `j` turns, `md` is what is left of `delta`, the current map stands for `2 ^ j`
+-- steps, and the map so far for the bits of `delta` below `j`.
+abbrev pub Jump : (size mul inc delta am pd cm cp md : ℕ) → Type 0
+Jump size mul inc delta am pd cm cp md =
+    (j : ℕ) × (md ≡ delta / 2 ^ j) × Steps size mul inc cm cp (2 ^ j) × Steps size mul inc am pd (delta % 2 ^ j)
+
+pub jump-init : (size mul inc delta : ℕ) → Jump size mul inc delta 1 0 mul inc delta
+jump-init size mul inc delta =
+    (0, omega, λ s small. run-one size mul inc s, λ s small.
+      run-zero size s mul inc small ∙ ap (λ k. run size mul inc k s) (the (0 ≡ delta % 2 ^ 0) omega))
+
+-- One turn of the loop.
+pub jump-step : (size mul inc delta am pd cm cp md am' pd' cm' cp' md' : ℕ) → 0 < size
+    → Jump size mul inc delta am pd cm cp md
+    → ((¬ (bit_and md 1 ≡ 0)) × (am' ≡ am * cm % size) × (pd' ≡ (pd * cm % size + cp) % size))
+      ⊎ ((bit_and md 1 ≡ 0) × (am' ≡ am) × (pd' ≡ pd))
+    → cm' ≡ cm * cm % size → cp' ≡ ((cm + 1) % size * cp) % size → md' ≡ md / 2
+    → Jump size mul inc delta am' pd' cm' cp' md'
+jump-step size mul inc delta am pd cm cp md am' pd' cm' cp' md' pos kept turn is_cm is_cp is_md =
+    let j = kept.0 in
+    let p = 2 ^ j in
+    let low : bit_and md 1 ≡ md % 2 = bit_and-two-pow-sub-one 1 md in
+    let split = bit-split delta j in
+    let doubled_steps : Steps size mul inc cm' cp' (2 ^ suc j) =
+      subst (Steps size mul inc cm' cp') (sym (two-pow-succ j))
+        (steps-double size mul inc cm cp p cm' cp' pos kept.2 is_cm is_cp) in
+    let further : md' ≡ delta / 2 ^ suc j = is_md ∙ ap (λ x. x / 2) kept.1 ∙ halved delta j in
+    elim turn [
+      | inl way ↦
+          let one : delta / p % 2 ≡ 1 = omega (way.0, low, kept.1) in
+          let prod : p * (delta / p % 2) ≡ p = ap (λ x. p * x) one ∙ the (p * 1 ≡ p) omega in
+          let more : p + delta % p ≡ delta % 2 ^ suc j = omega (split, prod) in
+          (suc j, further, doubled_steps,
+            subst (Steps size mul inc am' pd') more
+              (steps-then size mul inc am pd (delta % p) cm cp p am' pd' pos kept.3 kept.2 way.1 way.2))
+      | inr way ↦
+          let none : delta / p % 2 ≡ 0 = omega (way.0, low, kept.1) in
+          let prod : p * (delta / p % 2) ≡ 0 = ap (λ x. p * x) none ∙ the (p * 0 ≡ 0) omega in
+          let same : delta % p ≡ delta % 2 ^ suc j = omega (split, prod) in
+          (suc j, further, doubled_steps,
+            subst (Steps size mul inc am' pd') same (λ s small. ap (λ x. (x * s + pd') % size) way.1
+              ∙ ap (λ x. (am * s + x) % size) way.2 ∙ kept.3 s small))
+    ]
+
+-- When nothing is left, the map so far stands for all `delta` steps.
+pub jump-done : (size mul inc delta am pd cm cp md : ℕ) → Jump size mul inc delta am pd cm cp md → md ≤ 0
+    → Steps size mul inc am pd delta
+jump-done size mul inc delta am pd cm cp md kept none =
+    subst (Steps size mul inc am pd) (all-bits delta kept.0 (sym kept.1 ∙ (the (md ≡ 0) omega))) kept.3

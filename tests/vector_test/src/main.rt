@@ -1,0 +1,260 @@
+// Copyright 2026 The rand_pcg-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Reads the file named on the command line, which tests/oracle wrote, and compares each answer with what this
+// library gives. The first lines of tests/oracle say how to read it.
+
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use rand_core::{Rng, SeedableRng};
+use rand_pcg::{Pcg32, Pcg64, Pcg64Dxsm, Pcg64Mcg};
+
+// The numbers of each line.
+fn parse(data: &[u8]) -> Vec<Vec<u64>> {
+    let mut lines = Vec::new();
+    let mut line: Vec<u64> = Vec::new();
+    let mut value: u64 = 0;
+    let mut i = 0;
+    while i < data.len() {
+        let c = data[i];
+        if c == b' ' || c == b'\n' {
+            line.push(value);
+            value = 0;
+            if c == b'\n' {
+                lines.push(line);
+                line = Vec::new();
+            }
+        } else {
+            value = value.wrapping_mul(10).wrapping_add((c - b'0') as u64);
+        }
+        i += 1;
+    }
+    lines
+}
+
+fn join(lo: u64, hi: u64) -> u128 {
+    (lo as u128) | ((hi as u128) << 64)
+}
+
+fn split(x: u128, out: &mut Vec<u64>) {
+    out.push((x % 0x1_0000_0000_0000_0000) as u64);
+    out.push((x >> 64) as u64);
+}
+
+struct Case {
+    kind: u64,
+    a: u128,
+    b: u128,
+    op: u64,
+    n: u128,
+    seed: [u8; 32],
+}
+
+fn seed_bytes(a: u128, b: u128) -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    seed[..16].copy_from_slice(&a.to_le_bytes());
+    seed[16..].copy_from_slice(&b.to_le_bytes());
+    seed
+}
+
+// What the four generators have in common, for the test.
+trait Pcg: Rng + Clone + PartialEq + Drop {
+    fn make(case: &Case) -> Self;
+    fn jump(&mut self, delta: u128);
+    fn parts(&self) -> (u128, u128);
+    fn again(&self) -> Self;
+}
+
+impl Pcg for Pcg32 {
+    fn make(case: &Case) -> Self {
+        match case.kind {
+            0 => Pcg32::new(case.a as u64, case.b as u64),
+            1 => Pcg32::from_state(case.a as u64, case.b as u64),
+            2 => {
+                let mut seed = [0u8; 16];
+                seed.copy_from_slice(&case.seed[..16]);
+                Pcg32::from_seed(seed)
+            }
+            _ => Pcg32::seed_from_u64(case.a as u64),
+        }
+    }
+    fn jump(&mut self, delta: u128) {
+        self.advance(delta as u64)
+    }
+    fn parts(&self) -> (u128, u128) {
+        (self.state() as u128, self.stream() as u128)
+    }
+    fn again(&self) -> Self {
+        Pcg32::from_state(self.state(), self.stream())
+    }
+}
+
+impl Pcg for Pcg64 {
+    fn make(case: &Case) -> Self {
+        match case.kind {
+            0 => Pcg64::new(case.a, case.b),
+            1 => Pcg64::from_state(case.a, case.b),
+            2 => Pcg64::from_seed(case.seed),
+            _ => Pcg64::seed_from_u64(case.a as u64),
+        }
+    }
+    fn jump(&mut self, delta: u128) {
+        self.advance(delta)
+    }
+    fn parts(&self) -> (u128, u128) {
+        (self.state(), self.stream())
+    }
+    fn again(&self) -> Self {
+        Pcg64::from_state(self.state(), self.stream())
+    }
+}
+
+impl Pcg for Pcg64Dxsm {
+    fn make(case: &Case) -> Self {
+        match case.kind {
+            0 => Pcg64Dxsm::new(case.a, case.b),
+            1 => Pcg64Dxsm::from_state(case.a, case.b),
+            2 => Pcg64Dxsm::from_seed(case.seed),
+            _ => Pcg64Dxsm::seed_from_u64(case.a as u64),
+        }
+    }
+    fn jump(&mut self, delta: u128) {
+        self.advance(delta)
+    }
+    fn parts(&self) -> (u128, u128) {
+        (self.state(), self.stream())
+    }
+    fn again(&self) -> Self {
+        Pcg64Dxsm::from_state(self.state(), self.stream())
+    }
+}
+
+impl Pcg for Pcg64Mcg {
+    fn make(case: &Case) -> Self {
+        match case.kind {
+            0 | 1 => Pcg64Mcg::new(case.a),
+            2 => {
+                let mut seed = [0u8; 16];
+                seed.copy_from_slice(&case.seed[..16]);
+                Pcg64Mcg::from_seed(seed)
+            }
+            _ => Pcg64Mcg::seed_from_u64(case.a as u64),
+        }
+    }
+    fn jump(&mut self, delta: u128) {
+        self.advance(delta)
+    }
+    fn parts(&self) -> (u128, u128) {
+        (self.state(), 0)
+    }
+    fn again(&self) -> Self {
+        Pcg64Mcg::new(self.state())
+    }
+}
+
+fn run<R: Pcg>(case: &Case, out: &mut Vec<u64>) {
+    let mut rng = R::make(case);
+    let n = case.n;
+    if case.op == 0 {
+        let mut i = 0;
+        while i < n {
+            out.push(rng.next_u32() as u64);
+            i += 1;
+        }
+    } else if case.op == 1 {
+        let mut i = 0;
+        while i < n {
+            out.push(rng.next_u64());
+            i += 1;
+        }
+    } else if case.op == 2 {
+        let mut bytes = vec![170u8; n as usize];
+        rng.fill_bytes(&mut bytes);
+        let mut i = 0;
+        while i < bytes.len() {
+            out.push(bytes[i] as u64);
+            i += 1;
+        }
+    } else if case.op == 3 {
+        rng.jump(n);
+        let mut i = 0;
+        while i < 3 {
+            out.push(rng.next_u64());
+            i += 1;
+        }
+    } else {
+        let mut copy = rng.clone();
+        let first = copy.next_u64();
+        let mut i = 1;
+        while i < n {
+            copy.next_u64();
+            i += 1;
+        }
+        out.push(if rng.next_u64() == first { 1 } else { 0 });
+    }
+    let (state, stream) = rng.parts();
+    split(state, out);
+    split(stream, out);
+    out.push(if rng.again() == rng { 1 } else { 0 });
+}
+
+fn answer(line: &[u64]) -> Vec<u64> {
+    let a = join(line[2], line[3]);
+    let b = join(line[4], line[5]);
+    let case = Case { kind: line[1], a, b, op: line[6], n: join(line[7], line[8]), seed: seed_bytes(a, b) };
+    let mut out = Vec::new();
+    if line[0] == 0 {
+        run::<Pcg32>(&case, &mut out);
+    } else if line[0] == 1 {
+        run::<Pcg64>(&case, &mut out);
+    } else if line[0] == 2 {
+        run::<Pcg64Mcg>(&case, &mut out);
+    } else {
+        run::<Pcg64Dxsm>(&case, &mut out);
+    }
+    out
+}
+
+fn main() {
+    let path = match std::env::args().nth(1) {
+        Some(path) => path,
+        None => {
+            println!("name the file that tests/oracle wrote");
+            std::process::exit(2);
+        }
+    };
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(_) => {
+            println!("cannot read {}", path);
+            std::process::exit(2);
+        }
+    };
+    let lines = parse(&data);
+    let mut passed = 0;
+    let mut failed = 0;
+    let mut at = 0;
+    while at < lines.len() {
+        let line = &lines[at];
+        let got = answer(line);
+        if line.len() >= 9 && &line[9..] == &got[..] {
+            passed += 1;
+        } else {
+            failed += 1;
+            println!("wrong: line {}", at + 1);
+        }
+        at += 1;
+    }
+    let debug = format!("{:?} {:?} {:?} {:?}", Pcg32::new(1, 2), Pcg64::new(1, 2), Pcg64Mcg::new(1), Pcg64Dxsm::new(1, 2));
+    if debug == "Lcg64Xsh32 {} Lcg128Xsl64 {} Mcg128Xsl64 {} Lcg128CmDxsm64 {}" {
+        passed += 1;
+    } else {
+        failed += 1;
+        println!("wrong: Debug gives {}", debug);
+    }
+    println!("vector_test: {} passed, {} failed", passed, failed);
+    if failed != 0 || passed < 1000 {
+        std::process::exit(1);
+    }
+}

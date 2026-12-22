@@ -1,0 +1,51 @@
+// Copyright 2026 The rand_pcg-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Many steps at once, as in the paper "Random Number Generation with Arbitrary Stride" by F. B. Brown.
+//!
+//! `delta` steps of `state * mul + inc` are one map `state * mult + plus`, and the loop builds it from the maps of
+//! 1, 2, 4, 8, … steps, one for each bit of `delta`. So it takes as many turns as `delta` has bits.
+
+/// The map of `delta` steps modulo 2^64: `(mult, plus)`.
+#[inline]
+pub(crate) fn jump64(mul: u64, inc: u64, delta: u64) -> (u64, u64)
+    ensures { (s : ℕ) → s < 2 ^ 64 → (result.0 * s + result.1) % 2 ^ 64 ≡ specs.run (2 ^ 64) mul inc delta s }
+{
+    let mut acc_mult: u64 = 1;
+    let mut acc_plus: u64 = 0;
+    let mut cur_mult = mul;
+    let mut cur_plus = inc;
+    let mut mdelta = delta;
+    'bits: while mdelta > 0 {
+        if (mdelta & 1) != 0 {
+            acc_mult = acc_mult.wrapping_mul(cur_mult);
+            acc_plus = acc_plus.wrapping_mul(cur_mult).wrapping_add(cur_plus);
+        }
+        cur_plus = cur_mult.wrapping_add(1).wrapping_mul(cur_plus);
+        cur_mult = cur_mult.wrapping_mul(cur_mult);
+        mdelta /= 2;
+    }
+    (acc_mult, acc_plus)
+}
+
+/// The same modulo 2^128.
+#[inline]
+pub(crate) fn jump128(mul: u128, inc: u128, delta: u128) -> (u128, u128)
+    ensures { (s : ℕ) → s < 2 ^ 128 → (result.0 * s + result.1) % 2 ^ 128 ≡ specs.run (2 ^ 128) mul inc delta s }
+{
+    let mut acc_mult: u128 = 1;
+    let mut acc_plus: u128 = 0;
+    let mut cur_mult = mul;
+    let mut cur_plus = inc;
+    let mut mdelta = delta;
+    'bits: while mdelta > 0 {
+        if (mdelta & 1) != 0 {
+            acc_mult = acc_mult.wrapping_mul(cur_mult);
+            acc_plus = acc_plus.wrapping_mul(cur_mult).wrapping_add(cur_plus);
+        }
+        cur_plus = cur_mult.wrapping_add(1).wrapping_mul(cur_plus);
+        cur_mult = cur_mult.wrapping_mul(cur_mult);
+        mdelta /= 2;
+    }
+    (acc_mult, acc_plus)
+}

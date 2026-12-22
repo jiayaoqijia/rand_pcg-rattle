@@ -1,0 +1,107 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the PCG generators compute: a linear congruential step on the state, and an output function of a state.
+--
+-- Nothing here says how good the numbers are. It says which numbers come out.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_or, bit_xor, cond, drop, length, take, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌,
+    ◌≡◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian, rotate_right
+from std.Path use refl
+
+pub mod Lemmas
+
+-- ---- The step
+
+-- One step of a linear congruential generator modulo `size`.
+abbrev pub lcg : (size mul inc state : ℕ) → ℕ
+lcg size mul inc state = (state * mul + inc) % size
+
+-- `k` steps.
+abbrev pub run : (size mul inc k state : ℕ) → ℕ
+run _ _ _ zero state = state
+run size mul inc (suc k) state = lcg size mul inc (run size mul inc k state)
+
+-- The outputs of `k` steps in turn, from `state` on: `out` of the state before each step.
+abbrev pub outputs : (out : ℕ → ℕ) (size mul inc k state : ℕ) → List ℕ
+outputs _ _ _ _ zero _ = []
+outputs out size mul inc (suc k) state = outputs out size mul inc k state ++ [ out (run size mul inc k state) ]
+
+-- The increment for a stream: twice the stream, modulo `size`, and odd.
+abbrev pub increment : (size stream : ℕ) → ℕ
+increment size stream = bit_or (stream * 2 % size) 1
+
+-- The word at `index` of a seed, from 8 bytes with the lowest first.
+abbrev pub word_at : (index : ℕ) → List ℕ → ℕ
+word_at index seed = of_little_endian (take 8 (drop (8 * index) seed))
+
+-- ---- Pcg32: 64 bits of state, 32 bits of output
+
+abbrev pub size64 : ℕ
+size64 = 2 ^ 64
+
+abbrev pub mul64 : ℕ
+mul64 = 6364136223846793005
+
+-- The output of a state: its high bits, folded to 32 bits and rotated right by the top 5 bits.
+abbrev pub xsh_rr : ℕ → ℕ
+xsh_rr state = rotate_right 32 (bit_xor (state / 2 ^ 18) state / 2 ^ 27 % 2 ^ 32) (state / 2 ^ 59)
+
+-- The state that `new` and `from_seed` start from.
+abbrev pub start64 : (state inc : ℕ) → ℕ
+start64 state inc = lcg size64 mul64 inc ((state + inc) % size64)
+
+-- ---- Pcg64 and Pcg64Mcg: 128 bits of state, 64 bits of output
+
+abbrev pub size128 : ℕ
+size128 = 2 ^ 128
+
+abbrev pub mul128 : ℕ
+mul128 = 47026247687942121848144207491837523525
+
+-- The output of a state: its two halves joined by exclusive or, and rotated right by the top 6 bits.
+abbrev pub xsl_rr : ℕ → ℕ
+xsl_rr state = rotate_right 64 (bit_xor (state / 2 ^ 64) (state % 2 ^ 64)) (state / 2 ^ 122)
+
+-- `Pcg64` and `Pcg64Mcg` give the output of the state after the step.
+abbrev pub xsl_rr_after : (mul inc state : ℕ) → ℕ
+xsl_rr_after mul inc state = xsl_rr (lcg size128 mul inc state)
+
+abbrev pub start128 : (state inc : ℕ) → ℕ
+start128 state inc = lcg size128 mul128 inc ((state + inc) % size128)
+
+-- A `u128` from two words of a seed, the first one low.
+abbrev pub u128_at : (index : ℕ) → List ℕ → ℕ
+u128_at index seed = word_at (2 * index) seed + 2 ^ 64 * word_at (2 * index + 1) seed
+
+-- ---- Pcg64Dxsm: 128 bits of state, a cheap multiplier, 64 bits of output
+
+abbrev pub mul_cm : ℕ
+mul_cm = 15750249268501108917
+
+-- The output of a state, before the step: the high half is folded, multiplied by `mul_cm`, folded again and
+-- multiplied by the low half made odd.
+abbrev pub dxsm : ℕ → ℕ
+dxsm state =
+    let lo = bit_or (state % 2 ^ 64) 1 in
+    let hi = bit_xor (state / 2 ^ 64) (state / 2 ^ 64 / 2 ^ 32) in
+    let hi' = hi * mul_cm % 2 ^ 64 in
+    bit_xor hi' (hi' / 2 ^ 48) * lo % 2 ^ 64
+
+abbrev pub start_cm : (state inc : ℕ) → ℕ
+start_cm state inc = lcg size128 mul_cm inc ((state + inc) % size128)
+
+-- ---- Words of any generator
+
+-- `k` applications of `next`.
+abbrev pub iterate : {A : Type 0} → (A → A) → ℕ → A → A
+iterate _ zero a = a
+iterate next (suc k) a = next (iterate next k a)
+
+-- The words of `k` turns, each `out` of the state before the turn.
+abbrev pub drawn : {A W : Type 0} → (A → W) → (A → A) → ℕ → A → List W
+drawn _ _ zero _ = []
+drawn out next (suc k) a = drawn out next k a ++ [ out (iterate next k a) ]

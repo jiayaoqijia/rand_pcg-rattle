@@ -1,0 +1,61 @@
+// Copyright 2026 The rand_pcg-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Bytes from words, for `fill_bytes`: the same as `rand_core::utils::fill_bytes_via_next_word`, but with a
+//! generator in place of a closure, so that a contract can say which state it leaves.
+
+use rand_core::utils::Word;
+
+ghost { from Rattle.rand_core.specs use bytes, words_for };
+
+/// A generator that gives one word at a time: the word `out` of its state, and then the state `next`.
+pub(crate) trait Words<W: Word> {
+    ghost out: { Self → W };
+
+    ghost next: { Self → Self };
+
+    fn word(&mut self) -> W
+        ensures { (result ≡ out self.old) × (self.new ≡ next self.old) };
+}
+
+/// Writes `src` into `dst` from the index `at` on.
+#[inline(always)]
+fn put(dst: &mut [u8], at: usize, src: &[u8])
+    requires { at + length src.now ≤ length dst.old }
+    ensures { dst.new ≡ take at dst.old ++ (src.now ++ drop (at + length src.now) dst.old) }
+{
+    dst[at..at + src.len()].copy_from_slice(src);
+}
+
+/// Fills `dst` with the bytes of the next words, each lowest byte first. It takes one word for every `W::bytes()`
+/// bytes, and one more for a shorter tail, of which it writes the first bytes.
+#[inline]
+pub(crate) fn fill<W: Word, G: Words<W>>(rng: &mut G, dst: &mut [u8])
+    ensures {
+        (rng.new ≡ specs.iterate G-Words.next (words_for W-Word.BYTES (length dst.old)) rng.old)
+        × (dst.new ≡ take (length dst.old)
+            (bytes W-Word.le (specs.drawn G-Words.out G-Words.next (words_for W-Word.BYTES (length dst.old)) rng.old)))
+    }
+{
+    let size = W::bytes();
+    let mut at = 0;
+    'words: while dst.len() - at >= size {
+        let word = rng.word();
+        word.write_le(&mut dst[at..at + size]);
+        at += size;
+    }
+    if at < dst.len() {
+        let word = rng.word();
+        let mut bytes = [0u8; 8];
+        word.write_le(&mut bytes[..size]);
+        put(dst, at, &bytes[..dst.len() - at]);
+    }
+}
+
+/// A `u128` from two halves: `lo` low and `hi` high.
+#[inline(always)]
+pub(crate) fn join(lo: u64, hi: u64) -> u128
+    ensures { result ≡ lo + 2 ^ 64 * hi }
+{
+    u128::from(lo) | (u128::from(hi) << 64)
+}

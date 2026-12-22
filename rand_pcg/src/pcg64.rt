@@ -1,0 +1,256 @@
+// Copyright 2026 The rand_pcg-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! PCG random number generators with 64 bits of state.
+
+use crate::jump::jump64;
+use crate::words::{Words, fill};
+use rand_core::{Infallible, SeedableRng, TryRng, utils};
+use std::fmt;
+
+ghost { from Rattle.rand_core.specs use TwoWords, bytes, le, words_for };
+
+// This is the default multiplier used by PCG for 64-bit state.
+const MULTIPLIER: u64 = 6364136223846793005;
+
+/// A PCG random number generator (XSH RR 64/32 (LCG) variant).
+///
+/// Permuted Congruential Generator with 64-bit state, internal Linear Congruential Generator, and 32-bit output
+/// via "xorshift high (bits), random rotation" output function.
+///
+/// This is a 64-bit LCG with explicitly chosen stream with the PCG-XSH-RR output function. This combination is the
+/// standard `pcg32`.
+///
+/// Despite the name, this implementation uses 16 bytes (128 bit) space comprising 64 bits of state and 64 bits
+/// stream selector. These are both set by `SeedableRng`, using a 128-bit seed.
+///
+/// Note that two generators with different stream parameter may be closely correlated.
+///
+/// To a contract it is its two fields: `state`, and `increment`, which is odd.
+#[derive(Clone, PartialEq, Eq, Drop)]
+pub struct Lcg64Xsh32 {
+    state: u64,
+    increment: u64,
+}
+
+/// [`Lcg64Xsh32`] is also officially known as `pcg32`.
+pub type Pcg32 = Lcg64Xsh32;
+
+impl Lcg64Xsh32 {
+    /// Multi-step advance functions (jump-ahead, jump-back)
+    ///
+    /// The method used here is based on Brown, "Random Number Generation with Arbitrary Stride,", Transactions of
+    /// the American Nuclear Society (Nov. 1994). The algorithm is very similar to fast exponentiation.
+    ///
+    /// Even though delta is an unsigned integer, we can pass a signed integer to go backwards, it just goes "the
+    /// long way round".
+    ///
+    /// Using this function is equivalent to calling `next_32()` `delta` number of times.
+    #[inline]
+    pub fn advance(&mut self, delta: u64)
+        ensures {
+            (self.new.state ≡ specs.run specs.size64 specs.mul64 self.old.increment delta self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        let (mult, plus) = jump64(MULTIPLIER, self.increment, delta);
+        self.state = mult.wrapping_mul(self.state).wrapping_add(plus);
+    }
+
+    /// Construct an instance compatible with PCG seed and stream.
+    ///
+    /// Note that the highest bit of the `stream` parameter is discarded to simplify upholding internal invariants.
+    ///
+    /// Note that two generators with different stream parameters may be closely correlated.
+    ///
+    /// PCG specifies the following default values for both parameters:
+    ///
+    /// - `state = 0xcafef00dd15ea5e5`
+    /// - `stream = 0xa02bdbf7bb3c0a7`
+    pub fn new(state: u64, stream: u64) -> Self
+        ensures {
+            (result.increment ≡ specs.increment specs.size64 stream)
+            × (result.state ≡ specs.start64 state (specs.increment specs.size64 stream))
+        }
+    {
+        let increment = (stream << 1) | 1;
+        Lcg64Xsh32::from_state_incr(state, increment)
+    }
+
+    #[inline]
+    fn from_state_incr(state: u64, increment: u64) -> Self
+        ensures { (result.increment ≡ increment) × (result.state ≡ specs.start64 state increment) }
+    {
+        let mut pcg = Lcg64Xsh32 { state, increment };
+        pcg.state = pcg.state.wrapping_add(pcg.increment);
+        pcg.step();
+        pcg
+    }
+
+    #[inline]
+    fn step(&mut self)
+        ensures {
+            (self.new.state ≡ specs.lcg specs.size64 specs.mul64 self.old.increment self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        // prepare the LCG for the next round
+        self.state = self.state.wrapping_mul(MULTIPLIER).wrapping_add(self.increment);
+    }
+
+    /// The output of the state, and one step.
+    #[inline]
+    fn next_word(&mut self) -> u32
+        ensures {
+            (result ≡ specs.xsh_rr self.old.state)
+            × (self.new.state ≡ specs.lcg specs.size64 specs.mul64 self.old.increment self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        let state = self.state;
+        self.step();
+
+        // Output function XSH RR: xorshift high (bits), followed by a random rotate
+        let rot = (state >> 59) as u32;
+        let xsh = ((((state >> 18) ^ state) >> 27) % 0x1_0000_0000) as u32;
+        xsh.rotate_right(rot)
+    }
+
+    /// Two words, the first one low.
+    #[inline]
+    fn next_pair(&mut self) -> u64
+        ensures {
+            (result ≡ specs.xsh_rr self.old.state
+              + 2 ^ 32 * specs.xsh_rr (specs.lcg specs.size64 specs.mul64 self.old.increment self.old.state))
+            × (self.new.state ≡ specs.run specs.size64 specs.mul64 self.old.increment 2 self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        let x = self.next_word() as u64;
+        let y = self.next_word() as u64;
+        (y << 32) | x
+    }
+
+    /// Fills `dest` with the bytes of the next words.
+    #[inline]
+    fn fill_from(&mut self, dest: &mut [u8])
+        ensures {
+            (dest.new ≡ take (length dest.old)
+              (bytes (le 4)
+                (specs.outputs specs.xsh_rr specs.size64 specs.mul64 self.old.increment (words_for 4 (length dest.old))
+                  self.old.state)))
+            × (self.new.state
+               ≡ specs.run specs.size64 specs.mul64 self.old.increment (words_for 4 (length dest.old)) self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        fill(self, dest);
+    }
+
+    /// Get the current state of the generator.
+    pub fn state(&self) -> u64
+        ensures { result ≡ self.now.state }
+    {
+        self.state
+    }
+
+    /// Get the stream (increment) of the generator.
+    pub fn stream(&self) -> u64
+        ensures { result ≡ self.now.increment / 2 }
+    {
+        self.increment >> 1
+    }
+
+    /// Construct from state and stream. This does not advance the state and is the inverse of
+    /// `(rng.state(), rng.stream())`.
+    pub fn from_state(state: u64, stream: u64) -> Self
+        ensures { (result.state ≡ state) × (result.increment ≡ specs.increment specs.size64 stream) }
+    {
+        let increment = (stream << 1) | 1;
+        Lcg64Xsh32 { state, increment }
+    }
+}
+
+impl Words<u32> for Lcg64Xsh32 {
+    ghost out = { λ it. specs.xsh_rr it.state };
+
+    ghost next = { λ it. record it { state = specs.lcg specs.size64 specs.mul64 it.increment it.state } };
+
+    #[inline(always)]
+    fn word(&mut self) -> u32 {
+        self.next_word()
+    }
+}
+
+/// We only implement `Debug` to show that the generator has no hidden state.
+impl fmt::Debug for Lcg64Xsh32 {
+    #[unconfined]
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Lcg64Xsh32 {}")
+    }
+}
+
+/// The seed is the state, and then the stream selector, each from 8 bytes with the lowest first. The increment is
+/// the selector with its lowest bit set.
+impl SeedableRng<16> for Lcg64Xsh32 {
+    ghost seeded = {
+        λ seed made.
+            (made.increment ≡ bit_or (specs.word_at 1 seed) 1)
+            × (made.state ≡ specs.start64 (specs.word_at 0 seed) (bit_or (specs.word_at 1 seed) 1))
+    };
+
+    /// We use a single 127-bit seed to initialise the state and select a stream. One `seed` bit (lowest bit of
+    /// `seed[8]`) is ignored.
+    fn from_seed(seed: [u8; 16]) -> Self {
+        let seed_u64: [u64; 2] = utils::read_words(&seed);
+
+        // The increment must be odd, hence we discard one bit:
+        Lcg64Xsh32::from_state_incr(seed_u64[0], seed_u64[1] | 1)
+    }
+}
+
+/// Each call of `try_next_u32` gives the output of the state and takes one step. A `u64` is two of them, the
+/// first one low, and the bytes are those of the next words, lowest byte first.
+impl TryRng for Lcg64Xsh32 {
+    type Error = Infallible;
+
+    ghost gives_u32 = {
+        λ it value after.
+            (value ≡ specs.xsh_rr it.state)
+            × (after.state ≡ specs.lcg specs.size64 specs.mul64 it.increment it.state)
+            × (after.increment ≡ it.increment)
+    };
+
+    ghost gives_u64 = {
+        λ it value after.
+            (value ≡ specs.xsh_rr it.state + 2 ^ 32 * specs.xsh_rr (specs.lcg specs.size64 specs.mul64 it.increment it.state))
+            × (after.state ≡ specs.run specs.size64 specs.mul64 it.increment 2 it.state)
+            × (after.increment ≡ it.increment)
+    };
+
+    ghost gives_bytes = {
+        λ it out after.
+            (out ≡ take (length out)
+              (bytes (le 4) (specs.outputs specs.xsh_rr specs.size64 specs.mul64 it.increment (words_for 4 (length out)) it.state)))
+            × (after.state ≡ specs.run specs.size64 specs.mul64 it.increment (words_for 4 (length out)) it.state)
+            × (after.increment ≡ it.increment)
+    };
+
+    ghost fails = { λ _. ⊥ };
+
+    #[inline]
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        Ok(self.next_word())
+    }
+
+    #[inline]
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        Ok(self.next_pair())
+    }
+
+    #[inline]
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Infallible> {
+        self.fill_from(dest);
+        Ok(())
+    }
+}

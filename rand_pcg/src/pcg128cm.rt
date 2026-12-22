@@ -1,0 +1,256 @@
+// Copyright 2026 The rand_pcg-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A PCG random number generator with 128 bits of state and a 64-bit multiplier.
+
+use crate::jump::jump128;
+use crate::words::{Words, fill, join};
+use rand_core::{Infallible, SeedableRng, TryRng, utils};
+use std::fmt;
+
+ghost { from Rattle.rand_core.specs use bytes, le, words_for };
+
+// This is the "cheap multiplier" used by PCG for 128-bit state.
+const MULTIPLIER: u64 = 15750249268501108917;
+
+/// A PCG random number generator (CM DXSM 128/64 (LCG) variant).
+///
+/// Permuted Congruential Generator with 128-bit state, internal Linear Congruential Generator, and 64-bit output
+/// via "double xorshift multiply" output function.
+///
+/// This is a 128-bit LCG with explicitly chosen stream with the PCG-DXSM output function. This corresponds to
+/// `pcg_engines::cm_setseq_dxsm_128_64` from pcg_cpp and `PCG64DXSM` from NumPy.
+///
+/// Despite the name, this implementation uses 32 bytes (256 bit) space comprising 128 bits of state and 128 bits
+/// stream selector. These are both set by `SeedableRng`, using a 256-bit seed.
+///
+/// Note that while two generators with different stream parameter may be closely correlated, this is mitigated by
+/// the DXSM output function.
+///
+/// To a contract it is its two fields: `state`, and `increment`, which is odd.
+#[derive(Clone, PartialEq, Eq, Drop)]
+pub struct Lcg128CmDxsm64 {
+    state: u128,
+    increment: u128,
+}
+
+/// [`Lcg128CmDxsm64`] is also known as `pcg64dxsm`.
+pub type Pcg64Dxsm = Lcg128CmDxsm64;
+
+impl Lcg128CmDxsm64 {
+    /// Multi-step advance functions (jump-ahead, jump-back)
+    ///
+    /// The method used here is based on Brown, "Random Number Generation with Arbitrary Stride,", Transactions of
+    /// the American Nuclear Society (Nov. 1994). The algorithm is very similar to fast exponentiation.
+    ///
+    /// Even though delta is an unsigned integer, we can pass a signed integer to go backwards, it just goes "the
+    /// long way round".
+    ///
+    /// Using this function is equivalent to calling `next_64()` `delta` number of times.
+    #[inline]
+    pub fn advance(&mut self, delta: u128)
+        ensures {
+            (self.new.state ≡ specs.run specs.size128 specs.mul_cm self.old.increment delta self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        let (mult, plus) = jump128(MULTIPLIER as u128, self.increment, delta);
+        self.state = mult.wrapping_mul(self.state).wrapping_add(plus);
+    }
+
+    /// Construct an instance compatible with PCG seed and stream.
+    ///
+    /// Note that the highest bit of the `stream` parameter is discarded to simplify upholding internal invariants.
+    ///
+    /// Note that while two generators with different stream parameter may be closely correlated, this is mitigated
+    /// by the DXSM output function.
+    ///
+    /// PCG specifies the following default values for both parameters:
+    ///
+    /// - `state = 0xcafef00dd15ea5e5`
+    /// - `stream = 0xa02bdbf7bb3c0a7ac28fa16a64abf96`
+    pub fn new(state: u128, stream: u128) -> Self
+        ensures {
+            (result.increment ≡ specs.increment specs.size128 stream)
+            × (result.state ≡ specs.start_cm state (specs.increment specs.size128 stream))
+        }
+    {
+        let increment = (stream << 1) | 1;
+        Self::from_state_incr(state, increment)
+    }
+
+    #[inline]
+    fn from_state_incr(state: u128, increment: u128) -> Self
+        ensures { (result.increment ≡ increment) × (result.state ≡ specs.start_cm state increment) }
+    {
+        let mut pcg = Self { state, increment };
+        pcg.state = pcg.state.wrapping_add(pcg.increment);
+        pcg.step();
+        pcg
+    }
+
+    #[inline(always)]
+    fn step(&mut self)
+        ensures {
+            (self.new.state ≡ specs.lcg specs.size128 specs.mul_cm self.old.increment self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        // prepare the LCG for the next round
+        self.state = self.state.wrapping_mul(MULTIPLIER as u128).wrapping_add(self.increment);
+    }
+
+    /// The output of the state, and one step.
+    #[inline]
+    fn next_word(&mut self) -> u64
+        ensures {
+            (result ≡ specs.dxsm self.old.state)
+            × (self.new.state ≡ specs.lcg specs.size128 specs.mul_cm self.old.increment self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        let res = output_dxsm(self.state);
+        self.step();
+        res
+    }
+
+    /// Fills `dest` with the bytes of the next words.
+    #[inline]
+    fn fill_from(&mut self, dest: &mut [u8])
+        ensures {
+            (dest.new ≡ take (length dest.old)
+              (bytes (le 8)
+                (specs.outputs specs.dxsm specs.size128 specs.mul_cm self.old.increment (words_for 8 (length dest.old)) self.old.state)))
+            × (self.new.state ≡ specs.run specs.size128 specs.mul_cm self.old.increment (words_for 8 (length dest.old)) self.old.state)
+            × (self.new.increment ≡ self.old.increment)
+        }
+    {
+        fill(self, dest);
+    }
+
+    /// Get the current state of the generator.
+    pub fn state(&self) -> u128
+        ensures { result ≡ self.now.state }
+    {
+        self.state
+    }
+
+    /// Get the stream (increment) of the generator.
+    pub fn stream(&self) -> u128
+        ensures { result ≡ self.now.increment / 2 }
+    {
+        self.increment >> 1
+    }
+
+    /// Construct from state and stream. This does not advance the state and is the inverse of
+    /// `(rng.state(), rng.stream())`.
+    pub fn from_state(state: u128, stream: u128) -> Self
+        ensures { (result.state ≡ state) × (result.increment ≡ specs.increment specs.size128 stream) }
+    {
+        let increment = (stream << 1) | 1;
+        Lcg128CmDxsm64 { state, increment }
+    }
+}
+
+impl Words<u64> for Lcg128CmDxsm64 {
+    ghost out = { λ it. specs.dxsm it.state };
+
+    ghost next = { λ it. record it { state = specs.lcg specs.size128 specs.mul_cm it.increment it.state } };
+
+    #[inline(always)]
+    fn word(&mut self) -> u64 {
+        self.next_word()
+    }
+}
+
+/// We only implement `Debug` to show that the generator has no hidden state.
+impl fmt::Debug for Lcg128CmDxsm64 {
+    #[unconfined]
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Lcg128CmDxsm64 {}")
+    }
+}
+
+/// The seed is the state, and then the stream selector, each from 16 bytes with the lowest first. The increment is
+/// the selector with its lowest bit set.
+impl SeedableRng<32> for Lcg128CmDxsm64 {
+    ghost seeded = {
+        λ seed made.
+            (made.increment ≡ bit_or (specs.u128_at 1 seed) 1)
+            × (made.state ≡ specs.start_cm (specs.u128_at 0 seed) (bit_or (specs.u128_at 1 seed) 1))
+    };
+
+    fn from_seed(seed: [u8; 32]) -> Self {
+        let seed_u64: [u64; 4] = utils::read_words(&seed);
+        let state = join(seed_u64[0], seed_u64[1]);
+        let incr = join(seed_u64[2], seed_u64[3]);
+
+        // The increment must be odd, hence we discard one bit:
+        Self::from_state_incr(state, incr | 1)
+    }
+}
+
+/// Each call of `try_next_u64` gives the output of the state and takes one step. A `u32` is the low half of one,
+/// and the bytes are those of the next words, lowest byte first.
+impl TryRng for Lcg128CmDxsm64 {
+    type Error = Infallible;
+
+    ghost gives_u32 = {
+        λ it value after.
+            (value ≡ specs.dxsm it.state % 2 ^ 32)
+            × (after.state ≡ specs.lcg specs.size128 specs.mul_cm it.increment it.state)
+            × (after.increment ≡ it.increment)
+    };
+
+    ghost gives_u64 = {
+        λ it value after.
+            (value ≡ specs.dxsm it.state)
+            × (after.state ≡ specs.lcg specs.size128 specs.mul_cm it.increment it.state)
+            × (after.increment ≡ it.increment)
+    };
+
+    ghost gives_bytes = {
+        λ it out after.
+            let count = words_for 8 (length out) in
+            (out ≡ take (length out)
+              (bytes (le 8) (specs.outputs specs.dxsm specs.size128 specs.mul_cm it.increment count it.state)))
+            × (after.state ≡ specs.run specs.size128 specs.mul_cm it.increment count it.state)
+            × (after.increment ≡ it.increment)
+    };
+
+    ghost fails = { λ _. ⊥ };
+
+    #[inline]
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        Ok((self.next_word() % 0x1_0000_0000) as u32)
+    }
+
+    #[inline]
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        Ok(self.next_word())
+    }
+
+    #[inline]
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Infallible> {
+        self.fill_from(dest);
+        Ok(())
+    }
+}
+
+/// The output function DXSM: double xorshift multiply.
+#[inline(always)]
+fn output_dxsm(state: u128) -> u64
+    ensures { result ≡ specs.dxsm state }
+{
+    // See https://github.com/imneme/pcg-cpp/blob/ffd522e7188bef30a00c74dc7eb9de5faff90092/include/pcg_random.hpp#L1016
+    let mut hi = (state >> 64) as u64;
+    let mut lo = (state % 0x1_0000_0000_0000_0000) as u64;
+
+    lo |= 1;
+    hi ^= hi >> 32;
+    hi = hi.wrapping_mul(MULTIPLIER);
+    hi ^= hi >> 48;
+    hi = hi.wrapping_mul(lo);
+
+    hi
+}

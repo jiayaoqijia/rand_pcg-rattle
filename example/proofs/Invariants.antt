@@ -1,0 +1,23 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.example.crate.given use skip-given
+from Rattle.rand_pcg.specs use mul64, run, size64
+from std.Path use ◌≡◌
+
+-- After `i` words, the state is `i` steps on from where the generator started, and the stream is the same. The
+-- other generator stands `n` steps on.
+abbrev pub skip {𝓁} : skip-given {𝓁, _}
+skip = record {
+  steps = λ now.
+    let start = now.stepped-initial in
+    (now.i ≤ now.n) × (now.stepped.increment ≡ start.increment)
+    × (now.stepped.state ≡ run size64 mul64 start.increment now.i start.state)
+    × (now.jumped.increment ≡ start.increment)
+    × (now.jumped.state ≡ run size64 mul64 start.increment now.n start.state);
+  steps-measure = λ now. now.n - now.i;
+}

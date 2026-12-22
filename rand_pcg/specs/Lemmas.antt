@@ -1,0 +1,17 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws of the steps, for callers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.rand_pcg.specs use lcg, run
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- `a + b` steps are `b` steps and then `a`. So `advance(b)` and then `advance(a)` land where `a + b` steps do.
+pub run-add : (size mul inc a b s : ℕ) → run size mul inc (a + b) s ≡ run size mul inc a (run size mul inc b s)
+run-add size mul inc zero b s =
+    let same : zero + b ≡ b = omega in
+    ap (λ k. run size mul inc k s) same
+run-add size mul inc (suc a) b s =
+    let same : suc a + b ≡ suc (a + b) = omega in
+    ap (λ k. run size mul inc k s) same ∙ ap (lcg size mul inc) (run-add size mul inc a b s)

@@ -1,0 +1,53 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A generator's turns, seen on its state: `iterate` and `drawn` of a generator are `run` and `outputs` of its
+-- state. And two halves joined into one number.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use List, [], bit_or, ◌++◌, ◌∷◌
+from Rattle.rand_pcg.specs use drawn, iterate, lcg, outputs, run
+from native.Bits use bit_or_comm, mul-two-pow-bit_or, mul-two-pow-lt-two-pow
+from native.Nat use mod-eq_of_lt, mul_comm
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Two halves of `k` bits each, the high one shifted up and joined with the low one by `|`.
+pub joined : (k low high : ℕ) → low < 2 ^ k → high < 2 ^ k
+    → bit_or (high * 2 ^ k % 2 ^ (k + k)) low ≡ low + 2 ^ k * high
+joined k low high small_low small_high =
+    let wide : k + k ≤ k + k = omega in
+    let fits : high * 2 ^ k < 2 ^ (k + k) = mul-two-pow-lt-two-pow k k (k + k) high small_high wide in
+    let order : high * 2 ^ k + low ≡ low + 2 ^ k * high = omega (mul_comm high (2 ^ k)) in
+    ap (λ it. bit_or it low) (mod-eq_of_lt fits) ∙ mul-two-pow-bit_or k high low small_low ∙ order
+
+-- The same with the low half first.
+pub joined' : (k low high : ℕ) → low < 2 ^ k → high < 2 ^ k
+    → bit_or low (high * 2 ^ k % 2 ^ (k + k)) ≡ low + 2 ^ k * high
+joined' k low high small_low small_high =
+    bit_or_comm low (high * 2 ^ k % 2 ^ (k + k)) ∙ joined k low high small_low small_high
+
+-- A field that no turn changes.
+pub iterate-keeps : {A : Type 0} (next : A → A) (inc : A → ℕ) → ((a : A) → inc (next a) ≡ inc a)
+    → (k : ℕ) (a : A) → inc (iterate next k a) ≡ inc a
+iterate-keeps next inc keeps zero a = refl
+iterate-keeps next inc keeps (suc k) a = keeps (iterate next k a) ∙ iterate-keeps next inc keeps k a
+
+-- A state that each turn moves by one step.
+pub iterate-run : {A : Type 0} (next : A → A) (state inc : A → ℕ) (size mul : ℕ)
+    → ((a : A) → inc (next a) ≡ inc a) → ((a : A) → state (next a) ≡ lcg size mul (inc a) (state a))
+    → (k : ℕ) (a : A) → state (iterate next k a) ≡ run size mul (inc a) k (state a)
+iterate-run next state inc size mul keeps moves zero a = refl
+iterate-run next state inc size mul keeps moves (suc k) a =
+    moves (iterate next k a)
+    ∙ ap₂ (λ c s. lcg size mul c s) (iterate-keeps next inc keeps k a) (iterate-run next state inc size mul keeps moves k a)
+
+-- Its words, if each is an output of the state.
+pub drawn-outputs : {A : Type 0} (next : A → A) (state inc : A → ℕ) (size mul : ℕ)
+    → ((a : A) → inc (next a) ≡ inc a) → ((a : A) → state (next a) ≡ lcg size mul (inc a) (state a))
+    → (out : A → ℕ) (o : ℕ → ℕ) (a : A) → ((b : A) → inc b ≡ inc a → out b ≡ o (state b))
+    → (k : ℕ) → drawn out next k a ≡ outputs o size mul (inc a) k (state a)
+drawn-outputs next state inc size mul keeps moves out o a reads zero = refl
+drawn-outputs next state inc size mul keeps moves out o a reads (suc k) =
+    ap₂ (λ xs x. xs ++ [ x ]) (drawn-outputs next state inc size mul keeps moves out o a reads k)
+      (reads (iterate next k a) (iterate-keeps next inc keeps k a)
+        ∙ ap o (iterate-run next state inc size mul keeps moves k a))

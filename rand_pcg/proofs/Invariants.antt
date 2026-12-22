@@ -1,0 +1,41 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌^◌
+from Rattle.rand_pcg.crate.given use jump-jump128-given, jump-jump64-given, words-fill-given
+from Rattle.rand_core.specs use bytes
+from Rattle.rand_pcg.specs use drawn, iterate
+from native.List use length, take
+from Prim.Native.Nat use ◌*◌, ◌-◌, ◌≤◌
+from std.Path use ◌≡◌
+from Rattle.rand_pcg.crate.proofs.Jumps use Jump
+
+-- After `j` turns, the maps stand for `2 ^ j` steps and for the low `j` bits of `delta`.
+abbrev pub jump-jump64 {𝓁} : jump-jump64-given {𝓁, _}
+jump-jump64 = record {
+  bits = λ now.
+    Jump (2 ^ 64) now.args.mul now.args.inc now.args.delta now.acc_mult now.acc_plus now.cur_mult now.cur_plus
+      now.mdelta;
+  bits-measure = λ now. now.mdelta;
+}
+
+abbrev pub jump-jump128 {𝓁} : jump-jump128-given {𝓁, _}
+jump-jump128 = record {
+  bits = λ now.
+    Jump (2 ^ 128) now.args.mul now.args.inc now.args.delta now.acc_mult now.acc_plus now.cur_mult now.cur_plus
+      now.mdelta;
+  bits-measure = λ now. now.mdelta;
+}
+
+-- After `k` words, the generator has taken `k` turns, and their bytes are the front of `dst`.
+abbrev pub words-fill {𝓁} : (g : _) → words-fill-given {𝓁, _} g
+words-fill g = record {
+  words = λ now.
+    (k : ℕ) × (now.at ≡ g.W-Word.BYTES * k) × (now.at ≤ length now.args.dst.old)
+    × (now.rng.old ≡ iterate g.G-Words.next k now.args.rng.old)
+    × (take now.at now.dst.old ≡ bytes g.W-Word.le (drawn g.G-Words.out g.G-Words.next k now.args.rng.old));
+  words-measure = λ now. length now.dst - now.at;
+}

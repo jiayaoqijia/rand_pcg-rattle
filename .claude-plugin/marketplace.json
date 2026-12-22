@@ -1,0 +1,15 @@
+{
+  "name": "rand_pcg-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use rand_pcg-rattle, proved PCG random number generators for Rattle (Pcg32, Pcg64, Pcg64Mcg, Pcg64Dxsm): which words and bytes each one gives, and that advance jumps ahead exactly.",
+  "plugins": [
+    {
+      "name": "rand_pcg-rattle",
+      "source": "./",
+      "description": "Use rand_pcg-rattle, proved PCG random number generators for Rattle (Pcg32, Pcg64, Pcg64Mcg, Pcg64Dxsm): which words and bytes each one gives, and that advance jumps ahead exactly."
+    }
+  ]
+}

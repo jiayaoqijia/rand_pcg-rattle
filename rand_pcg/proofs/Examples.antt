@@ -1,0 +1,39 @@
+-- Copyright 2026 The rand_pcg-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The reference outputs that the Rust crate tests with, computed from the definitions.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], bit_or, ℕ, ◌∷◌, ◌≡◌
+from Rattle.rand_pcg.specs use
+    dxsm, increment, mul128, mul64, mul_cm, outputs, size128, size64, start128, start64, start_cm, xsh_rr,
+    xsl_rr_after
+from std.Path use refl
+
+-- `Pcg32::new(42, 54)`, the first six `next_u32`: the numbers of PCG's own test suite.
+pub pcg32-reference :
+    outputs xsh_rr size64 mul64 (increment size64 54) 6 (start64 42 (increment size64 54))
+    ≡ [ 2707161783, 2068313097, 3122475824, 2211639955, 3215226955, 3421331566 ]
+pcg32-reference = refl
+
+-- `Pcg64::new(42, 54)`, the first six `next_u64`.
+pub pcg64-reference :
+    outputs (xsl_rr_after mul128 (increment size128 54)) size128 mul128 (increment size128 54) 6
+      (start128 42 (increment size128 54))
+    ≡ [ 9705778491962043240, 1370407407632858425, 11774395822783136600, 17944889938176486912,
+        14437308781460811564, 6944869453235589526 ]
+pcg64-reference = refl
+
+-- `Pcg64Mcg::new(42)`, the first six `next_u64`.
+pub pcg64mcg-reference :
+    outputs (xsl_rr_after mul128 0) size128 mul128 0 6 (bit_or 42 1)
+    ≡ [ 7184547247844913162, 4046858236687002404, 12104978356884820174, 15498338131123926839,
+        6974158197986292524, 9567028158238228503 ]
+pcg64mcg-reference = refl
+
+-- `Pcg64Dxsm::new(42, 54)`, the first six `next_u64`.
+pub pcg64dxsm-reference :
+    outputs dxsm size128 mul_cm (increment size128 54) 6 (start_cm 42 (increment size128 54))
+    ≡ [ 17331114245835578256, 10267467544499227306, 9726600296081716989, 10165951391103677450,
+        12131334649314727261, 10134094537930450875 ]
+pcg64dxsm-reference = refl

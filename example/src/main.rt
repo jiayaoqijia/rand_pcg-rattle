@@ -1,0 +1,40 @@
+// Copyright 2026 The rand_pcg-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Draws numbers from a PCG generator, and proves that jumping ahead lands where stepping does.
+
+#![targets("x86_64-linux")]
+
+use rand_core::Rng;
+use rand_pcg::Pcg32;
+
+ghost { from Rattle.rand_pcg.specs use mul64, run, size64 };
+
+/// Two generators made alike: one jumps `n` steps ahead, and the other takes `n` words. The next word of each is
+/// the same, and so is the state that each leaves.
+#[total]
+pub fn skip(state: u64, stream: u64, n: u16) -> (u32, u32, u64, u64)
+    ensures { (result.0 ≡ result.1) × (result.2 ≡ result.3) }
+{
+    let mut jumped = Pcg32::new(state, stream);
+    let mut stepped = Pcg32::new(state, stream);
+    jumped.advance(n as u64);
+    let mut i: u16 = 0;
+    'steps: while i < n {
+        stepped.next_u32();
+        i += 1;
+    }
+    (jumped.next_u32(), stepped.next_u32(), jumped.state(), stepped.state())
+}
+
+#[unconfined]
+fn main() {
+    let mut rng = Pcg32::new(42, 54);
+    let mut words = [0u32; 6];
+    for word in words.iter_mut() {
+        *word = rng.next_u32();
+    }
+    println!("{:x?}", words);
+    let (a, b, _, _) = skip(42, 54, 1000);
+    println!("after 1000 steps: {a:x} {b:x}");
+}

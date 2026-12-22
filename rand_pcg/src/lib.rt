@@ -1,0 +1,23 @@
+// Copyright 2026 The rand_pcg-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Selected PCG random number generators, with the interface of the Rust crate `rand_pcg` 0.10.
+//!
+//! Each generator has a state that a linear congruential step moves on, and an output function of the state. The
+//! contracts say which numbers come out, and that `advance` lands where that many steps would. They say nothing of
+//! how random the numbers are, and none of these generators is meant for secrets.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod jump;
+mod pcg128;
+mod pcg128cm;
+mod pcg64;
+mod words;
+
+pub use rand_core;
+
+pub use pcg128::{Lcg128Xsl64, Mcg128Xsl64, Pcg64, Pcg64Mcg};
+pub use pcg128cm::{Lcg128CmDxsm64, Pcg64Dxsm};
+pub use pcg64::{Lcg64Xsh32, Pcg32};
